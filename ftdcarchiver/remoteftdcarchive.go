@@ -17,6 +17,7 @@ package ftdcarchiver
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"mongo-diagnostic-collector/archiver"
 	"mongo-diagnostic-collector/collectoroutdir"
@@ -74,6 +75,9 @@ func (fa *RemoteFTDCarchive) remoteCopyFTDCfilesToTemp() error {
 	}
 	// we need to setup remote copy job and then put it in motion
 	fa.RemoteCopyJob.Src.Path = []byte(fa.DiagnosticDirPath)
+	// Match the same dated metrics files as MetricsFileSearchPattern on the
+	// source host. Other files (including server logs) must not enter staging.
+	fa.RemoteCopyJob.IncludeFileGlob = strings.ReplaceAll("metrics.YYYY-YY-YYTYY-YY-YYZ-YYYYY", "Y", "[0-9]")
 	err := fa.RemoteCopyJob.StartCopy()
 	if err != nil {
 		return fmt.Errorf("Error in remoteCopyFTDCfilesToTemp %w", err)

@@ -664,3 +664,38 @@ assert.strictEqual(sum.secondaries, 1);
 		t.Fatalf("topology.js check failed: %v\n%s", err, out)
 	}
 }
+
+func TestCollectEnforcesSystemLogPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		data, choice string
+		status       int
+		redacted     bool
+	}{
+		{"all", `,"redact_logs":false`, 400, false},
+		{"all", "", 202, true},
+		{"logs", `,"redact_logs":true`, 202, true},
+		{"commands", `,"redact_logs":false`, 202, false},
+	} {
+		app := testApp(t)
+		app.requireLogRedaction = true
+		app.discovered = true
+		app.nodes = []topologyfinder.ClusterNode{{Hostname: "localhost", Port: 27017, ReplicaState: "SECONDARY"}}
+		jobs := make(chan collectJob, 1)
+		app.runCollection = func(ctx context.Context, job collectJob) error { jobs <- job; return nil }
+		rec := postJSON(app, "/api/collect", `{"collect_nodes":"one-secondary","collect_data":"`+tc.data+`"`+tc.choice+`}`)
+		app.stop()
+		if rec.Code != tc.status {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		if tc.status == 202 {
+			select {
+			case job := <-jobs:
+				if job.redactLogs != tc.redacted {
+					t.Fatal("wrong effective mode")
+				}
+			default:
+				t.Fatal("missing job")
+			}
+		}
+	}
+}

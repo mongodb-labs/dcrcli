@@ -24,10 +24,12 @@ import (
 	"mongo-diagnostic-collector/collectorlogger"
 	"mongo-diagnostic-collector/collectoroutdir"
 	"mongo-diagnostic-collector/fscopy"
+	"mongo-diagnostic-collector/logredact"
 	"mongo-diagnostic-collector/mongosh"
 )
 
 type RemoteMongoDLogarchive struct {
+	Redact             bool
 	Mongo              mongosh.CaptureGetMongoData
 	LogPath            string // full path to latest mongod log file
 	LogArchiveFile     *os.File
@@ -144,6 +146,11 @@ func (rla *RemoteMongoDLogarchive) Start() error {
 	// The staged copy is only needed to build the archive.
 	defer func() { _ = rla.TempOutputdir.RemoveStaging() }()
 
+	if rla.Redact {
+		job := rla.RemoteCopyJob.CopyJobDetails
+		remote := logredact.Remote{Interactive: job.Context == nil, User: string(job.Src.Username), Host: string(job.Src.Hostname), Options: job.SSHClientOptions}
+		return redactLogs(&rla.Mongo, rla.Outputdir.Path(), &remote)
+	}
 	err = rla.getLogPathAndSetCurrentLogFileName()
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ import (
 )
 
 type MongoDLogarchive struct {
+	Redact             bool
 	Mongo              mongosh.CaptureGetMongoData
 	LogPath            string // full path to latest mongod log file
 	LogArchiveFile     *os.File
@@ -121,6 +122,9 @@ func (la *MongoDLogarchive) archiveLogFiles() error {
 func (la *MongoDLogarchive) Start() error {
 	var err error
 
+	if la.Redact {
+		return redactLogs(&la.Mongo, la.Outputdir.Path(), nil)
+	}
 	err = la.getLogPath()
 	if err != nil {
 		return err

@@ -34,6 +34,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mongo-diagnostic-collector/logredact"
+
 	"github.com/fatih/color"
 	"golang.org/x/term"
 )
@@ -349,6 +351,7 @@ const (
 	taskPending taskOutcome = iota
 	taskOK
 	taskFailed
+	taskPartial
 	taskSkipped     // selected but could not run (e.g. remote node without SSH)
 	taskNotSelected // not part of the collect-data selection
 )
@@ -520,6 +523,8 @@ func (cp *CollectionProgress) deriveNodeState(i int) nodeState {
 	hasFail, hasOK, hasUnavailable, attempted := false, false, false, false
 	for _, t := range cp.nodes[i].tasks {
 		switch t.outcome {
+		case taskPartial:
+			hasOK, hasUnavailable, attempted = true, true, true
 		case taskFailed:
 			hasFail = true
 			attempted = true
@@ -551,6 +556,8 @@ func (cp *CollectionProgress) deriveNodeState(i int) nodeState {
 func (cp *CollectionProgress) taskSummaryPart(taskIdx int, t taskStatus) string {
 	label := collectionTaskLabels[taskIdx]
 	switch t.outcome {
+	case taskPartial:
+		return "partial " + label
 	case taskOK:
 		return cp.ui.paint(color.New(color.FgGreen), "✓") + " " + label
 	case taskFailed:
@@ -937,6 +944,9 @@ func (cp *CollectionProgress) RunTask(taskIdx int, ssh *SSHTarget, fn func() err
 		ts := taskStatus{outcome: taskOK}
 		if err != nil {
 			ts.outcome = taskFailed
+			if err == logredact.ErrPartial {
+				ts.outcome = taskPartial
+			}
 		}
 		cp.nodes[cp.currentIdx].tasks[taskIdx] = ts
 	}

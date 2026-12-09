@@ -29,6 +29,7 @@ import (
 	"mongo-diagnostic-collector/diagcommands"
 	"mongo-diagnostic-collector/fscopy"
 	"mongo-diagnostic-collector/ftdcarchiver"
+	"mongo-diagnostic-collector/logredact"
 	"mongo-diagnostic-collector/mongocredentials"
 	"mongo-diagnostic-collector/mongologarchiver"
 	"mongo-diagnostic-collector/mongosh"
@@ -43,6 +44,7 @@ var collectionTaskNames = [collectionTasksPerNode]string{"getMongoData", "FTDC",
 var prepareSSHControlPath = sshctl.PreparePath
 
 type collectJob struct {
+	redactLogs     bool
 	cred           mongocredentials.Mongocredentials
 	allNodes       []topologyfinder.ClusterNode
 	targets        []topologyfinder.ClusterNode
@@ -84,6 +86,8 @@ func (p *runProgress) derive(nodeIdx int) {
 	hasFail, hasOK, hasSkip, attempted := false, false, false, false
 	for _, t := range p.nodes[nodeIdx].Tasks {
 		switch t.State {
+		case "partial":
+			hasOK, hasSkip, attempted = true, true, true
 		case "failed":
 			hasFail = true
 			attempted = true
@@ -167,6 +171,9 @@ func (a *App) runCollectContext(ctx context.Context, job collectJob) error {
 
 	a.logInfo(fmt.Sprintf("Collector outputs directory: %s", displayOutput))
 	a.logInfo(fmt.Sprintf("Collect data: %s (%s)", job.data.String(), job.data.Description()))
+	if job.redactLogs {
+		a.logInfo("MongoDB logs: redacted (mask values with ###, keep field names)")
+	}
 	a.emitProgress(&prog, "running", fmt.Sprintf("Collecting from %d node(s)", len(job.targets)))
 
 	if err := unhealthyErrorContext(ctx, job.allNodes, "pre-collection", a.log); err != nil {
@@ -278,7 +285,7 @@ func (a *App) runCollectContext(ctx context.Context, job collectJob) error {
 				}
 			}
 			prog.done += 2
-		} else if err := a.collectFiles(ctx, &prog, i, &cred, &outputdir, host, nodeRemote, job.data, sshOpts); err != nil {
+		} else if err := a.collectFiles(ctx, &prog, i, &cred, &outputdir, host, nodeRemote, job.data, job.redactLogs, sshOpts); err != nil {
 			a.emitProgress(&prog, "error", err.Error())
 			return err
 		}
@@ -379,6 +386,7 @@ func (a *App) collectFiles(
 	host topologyfinder.ClusterNode,
 	remote fscopy.RemoteCred,
 	data collectdata.Selection,
+	redact bool,
 	sshOpts []string,
 ) error {
 	isLocalHost, err := isHostnameALocalHost(host.Hostname)
@@ -415,11 +423,14 @@ func (a *App) collectFiles(
 			prog.setTask(idx, 2, "running", "")
 			a.emitProgress(prog, "running", fmt.Sprintf("logs on %s:%d", host.Hostname, host.Port))
 			logarchive := mongologarchiver.MongoDLogarchive{
+				Redact:       redact,
 				Mongo:        mongosh.CaptureGetMongoData{Context: ctx, S: cred},
 				Outputdir:    outputdir,
 				CollectorLog: a.log,
 			}
-			if err := logarchive.Start(); err != nil {
+			if err := logarchive.Start(); err == logredact.ErrPartial {
+				prog.setTask(idx, 2, "partial", err.Error())
+			} else if err != nil {
 				a.logErr(fmt.Sprintf("Error in log archive: %v", err))
 				prog.setTask(idx, 2, "failed", err.Error())
 			} else {
@@ -503,13 +514,16 @@ func (a *App) collectFiles(
 			CopyJobDetails: &remotecopyJob,
 		}
 		remoteLog := mongologarchiver.RemoteMongoDLogarchive{
+			Redact:        redact,
 			RemoteCopyJob: &remotecopyJobWithPattern,
 			Mongo:         mongosh.CaptureGetMongoData{Context: ctx, S: cred},
 			Outputdir:     outputdir,
 			TempOutputdir: &tempdir,
 			CollectorLog:  a.log,
 		}
-		if err := remoteLog.Start(); err != nil {
+		if err := remoteLog.Start(); err == logredact.ErrPartial {
+			prog.setTask(idx, 2, "partial", err.Error())
+		} else if err != nil {
 			a.logErr(fmt.Sprintf("Error in remote log archive: %v", err))
 			prog.setTask(idx, 2, "failed", err.Error())
 		} else {

@@ -27,3 +27,10 @@ Do not add `StrictHostKeyChecking no` or `UserKnownHostsFile /dev/null` to `~/.s
 * **`mongo-diagnostic-collector web` says a port is already in use, or `-via` prints a URL that does not respond**: another program owns the local port. `-via` exits when SSH cannot bind its local port. Choose another one with `-local-port`.
 * **Host key changed in the browser prompt**: follow Step 3 above. The web UI explains the mismatch but never overrides it.
 * **A cluster member's hostname cannot be resolved**: the web UI needs every member to resolve on the machine where mongo-diagnostic-collector runs. Add the names to DNS or `/etc/hosts` as the error message shows.
+
+### Redacted server logs
+
+- **Remote jq redaction failed.** Use the collection's SSH account to run `ssh <user>@<host> 'command -v bash && jq --version'`. Verify jq 1.6 or newer is available in that session and the account can read the log directory and files. Disable noninteractive shell startup banners on stdout. A missing jq or interrupted SSH stream fails that node's log task.
+- **Partial archive.** Read `summary.json` inside the archive. Malformed or unsupported events and oversized lines are counted separately. Unreadable files and corrupt gzip rotations are discarded. Verify the input format and permissions before retrying.
+- **No usable structured log records.** Check for an absolute file destination, recognized rotations, and MongoDB structured JSON logs. Legacy text and syslog destinations are unsupported.
+- **Policy error.** Check the system policy file, including its JSON boolean and read permissions. A managed run can omit logs or collect redacted logs. Remove an explicit raw choice from the run configuration.
