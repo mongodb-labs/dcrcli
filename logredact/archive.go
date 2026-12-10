@@ -148,7 +148,7 @@ type Remote struct {
 	Options     []string
 }
 
-var sshUser = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*[$]?$`)
+var sshUser = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.@\\-]*[$]?$`)
 var sshHost = regexp.MustCompile(`^[a-zA-Z0-9:\[][a-zA-Z0-9_.:\[\]-]*$`)
 
 func (r Remote) stream(ctx context.Context, path string, w io.Writer) error {
