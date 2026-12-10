@@ -50,7 +50,9 @@ To collect redacted logs using an existing CLI configuration, run:
 ./mongo-diagnostic-collector -config mongo-diagnostic-collector.config.json -collect-data=logs -redact-logs
 ```
 
-Set `"redact_logs": true` in the configuration to reuse that choice. In the web UI, start `./mongo-diagnostic-collector web`, select logs, and check **Redact MongoDB logs**. An interactive terminal run prompts when the choice is unset and offers redaction as the default. An unattended run with no explicit choice or mandatory policy collects raw logs.
+**Raw logs are the default unless an administrator requires redaction.** When logs are selected and the CLI choice is unset, the interactive terminal shows `[y/N]`. Press Enter for raw logs or type `y` to redact. An unattended run with the choice unset collects raw logs.
+
+Set `"redact_logs": true` in the run configuration to enable redaction for subsequent CLI runs. In the web UI, start `./mongo-diagnostic-collector web`, select logs, and check **Redact MongoDB logs**. The checkbox starts unchecked unless the administrator policy requires redaction, in which case it is checked and locked.
 
 For example, the following slow-query event contains an application value and a client address.
 
