@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,227 +53,34 @@ func TestRunCurrentDBCommand(t *testing.T) {
 	fmt.Println(c.Getparsedjsonoutput.Bytes())
 }
 
-// ### START 5 tests for detectMongoShellType function
-// ### Note: The binPath and legacybinPath functions just call exec.LookPath standard
-// library function. Their functionality is covered by these tests.
-// - No shell
-// - Only Legacy mongo shell, No mongosh shell
-// - Only New mongosh shell, No legacy mongo shell
-// - New mongosh shell in the PATH first, then legacy mongo shell
-// - Legacy mongo shell in the PATH first, then new mongosh shell
-
-func TestDetectMongoShellTypeWithNoShell(t *testing.T) {
-	os.Setenv("PATH", "/tmp")
-
-	c := CaptureGetMongoData{
-		S:                   nil,
-		Getparsedjsonoutput: nil,
-		CurrentBin:          "",
-		ScriptPath:          "",
-		FilePathOnDisk:      "",
+func TestDetectMongoShellType(t *testing.T) {
+	shellDir := func(binary string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, binary), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
 	}
-
-	err := c.detectMongoShellType()
-	if err == nil {
-		t.Error(err.Error())
-	}
-}
-
-func TestDetectMongoShellTypeMongoShell(t *testing.T) {
-	// This path generally has legacy mongo shell installed
-	// If your test setup is different directly mention that path
-	// Ensure mongosh is not in the same path
-
-	os.Setenv("PATH", "/Users/nishant/.local/bin/")
-	c := CaptureGetMongoData{
-		S:                   nil,
-		Getparsedjsonoutput: nil,
-		CurrentBin:          "",
-		ScriptPath:          "",
-		FilePathOnDisk:      "",
-	}
-
-	err := c.detectMongoShellType()
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if c.CurrentBin != "mongo" {
-		t.Error("legacy mongo shell not detected even when legacy mongo shell was provided")
+	legacy, modern := shellDir(mongoBin), shellDir(mongoshBin)
+	sep := string(os.PathListSeparator)
+	for _, tc := range []struct{ name, path, want string }{
+		{"neither", t.TempDir(), ""},
+		{"legacy only", legacy, mongoBin},
+		{"modern only", modern, mongoshBin},
+		{"modern first", modern + sep + legacy, mongoshBin},
+		{"legacy first", legacy + sep + modern, mongoshBin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			var capture CaptureGetMongoData
+			err := capture.detectMongoShellType()
+			if (err != nil) != (tc.want == "") || capture.CurrentBin != tc.want {
+				t.Fatalf("detected %q, error %v; want %q", capture.CurrentBin, err, tc.want)
+			}
+		})
 	}
 }
-
-func TestDetectMongoShellTypeMongoshShell(t *testing.T) {
-	// This path generally has legacy mongo shell installed
-	// If your test setup is different directly mention that path
-	// Ensure mongosh is not in the same path
-
-	os.Setenv("PATH", "/opt/homebrew/bin/")
-	c := CaptureGetMongoData{
-		S:                   nil,
-		Getparsedjsonoutput: nil,
-		CurrentBin:          "",
-		ScriptPath:          "",
-		FilePathOnDisk:      "",
-	}
-
-	err := c.detectMongoShellType()
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if c.CurrentBin != "mongosh" {
-		t.Error("New mongosh shell not detected even when PATH was provided")
-	}
-}
-
-func TestDetectMongoShellTypeMongoshFirstInPATH(t *testing.T) {
-	// If your test setup is different directly mention that path
-	// Irrespective of the position in path if mongosh is present the detect function should return mongosh
-
-	os.Setenv("PATH", "/opt/homebrew/bin:/Users/nishant/.local/bin")
-	c := CaptureGetMongoData{
-		S:                   nil,
-		Getparsedjsonoutput: nil,
-		CurrentBin:          "",
-		ScriptPath:          "",
-		FilePathOnDisk:      "",
-	}
-
-	err := c.detectMongoShellType()
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if c.CurrentBin != "mongosh" {
-		t.Error("New mongosh shell not detected even when it was first in the PATH provided")
-	}
-}
-
-func TestDetectMongoShellTypeLegacyMongoFirstInPATH(t *testing.T) {
-	// If your test setup is different directly mention that path
-	// Irrespective of the position in path if mongosh is present the detect function should return mongosh
-
-	os.Setenv("PATH", "/Users/nishant/.local/bin:/opt/homebrew/bin")
-	c := CaptureGetMongoData{
-		S:                   nil,
-		Getparsedjsonoutput: nil,
-		CurrentBin:          "",
-		ScriptPath:          "",
-		FilePathOnDisk:      "",
-	}
-
-	err := c.detectMongoShellType()
-	if err != nil {
-		t.Error(err.Error())
-	}
-	if c.CurrentBin != "mongosh" {
-		t.Error(
-			"New mongo shell not detected even when it was present in the PATH provided but second",
-		)
-	}
-}
-
-// ### END tests for detectMongoShellType function
-
-// ### START 5 tests for detect function
-// ### Note: The binPath and legacybinPath functions just call exec.LookPath standard
-// library function. Their functionality is covered by these tests.
-// - No shell
-// - Only Legacy mongo shell, No mongosh shell
-// - Only New mongosh shell, No legacy mongo shell
-// - New mongosh shell in the PATH first, then legacy mongo shell
-// - Legacy mongo shell in the PATH first, then new mongosh shell
-
-/**func TestDetectNoShell(t *testing.T) {
-	os.Setenv("PATH", "/tmp")
-	var currentBin string
-	var scriptPath string
-
-	err := detect(&currentBin, &scriptPath)
-	if err == nil {
-		t.Error(err.Error())
-	}
-}
-
-func TestDetectMongoShell(t *testing.T) {
-	// This path generally has legacy mongo shell installed
-	// If your test setup is different directly mention that path
-	// Ensure mongosh is not in the same path
-
-	os.Setenv("PATH", "/Users/nishant/.local/bin/")
-	var currentBin string
-	var scriptPath string
-
-	err := detect(&currentBin, &scriptPath)
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if currentBin != "mongo" {
-		t.Error("legacy mongo shell not detected even when legacy mongo shell was provided")
-	}
-}
-
-func TestDetectMongoshShell(t *testing.T) {
-	// This path generally has legacy mongo shell installed
-	// If your test setup is different directly mention that path
-	// Ensure mongosh is not in the same path
-
-	os.Setenv("PATH", "/opt/homebrew/bin/")
-	var currentBin string
-	var scriptPath string
-
-	err := detect(&currentBin, &scriptPath)
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if currentBin != "mongosh" {
-		t.Error("New mongosh shell not detected even when PATH was provided")
-	}
-}
-
-func TestDetectMongoshFirstInPATH(t *testing.T) {
-	// If your test setup is different directly mention that path
-	// Irrespective of the position in path if mongosh is present the detect function should return mongosh
-
-	os.Setenv("PATH", "/opt/homebrew/bin:/Users/nishant/.local/bin")
-	var currentBin string
-	var scriptPath string
-
-	err := detect(&currentBin, &scriptPath)
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if currentBin != "mongosh" {
-		t.Error("New mongosh shell not detected even when it was first in the PATH provided")
-	}
-}
-
-func TestDetectLegacyMongoFirstInPATH(t *testing.T) {
-	// If your test setup is different directly mention that path
-	// Irrespective of the position in path if mongosh is present the detect function should return mongosh
-
-	os.Setenv("PATH", "/Users/nishant/.local/bin:/opt/homebrew/bin")
-	var currentBin string
-	var scriptPath string
-
-	err := detect(&currentBin, &scriptPath)
-	if err != nil {
-		t.Error(err.Error())
-	}
-
-	if currentBin != "mongosh" {
-		t.Error(
-			"New mongo shell not detected even when it was present in the PATH provided but second",
-		)
-	}
-}
-
-// ### END tests for detect function
-*/
 
 // ### START TEST printErrorIfNotNil
 func TestPrintErrorIfNotNilWithNilErrorInput(t *testing.T) {

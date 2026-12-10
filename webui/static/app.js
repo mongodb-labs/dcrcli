@@ -374,6 +374,7 @@ function needsSSH() {
 }
 
 function updateSSHField() {
+  $("redaction-field").hidden = !$("art-logs").checked;
   $("ssh-field").hidden = !needsSSH();
   $("ssh-hint").hidden = !needsSSH();
 }
@@ -422,11 +423,11 @@ function renderNodeCard(node) {
   const seenNotes = new Set();
   for (const task of node.tasks || []) {
     if (task.state === "omitted") continue;
-    const mark = { ok: "✓ ", failed: "! ", skipped: "− ", running: "› ", pending: "· " }[task.state] || "";
+    const mark = { ok: "✓ ", failed: "! ", partial: "Partial ", skipped: "− ", running: "› ", pending: "· " }[task.state] || "";
     const pill = h("span", "task " + task.state, mark + task.name);
     if (task.note) pill.title = task.note;
     tasks.append(pill);
-    if (task.state === "failed" && task.note && !seenNotes.has(task.note)) {
+    if (["failed", "partial"].includes(task.state) && task.note && !seenNotes.has(task.note)) {
       seenNotes.add(task.note);
       notes.append(h("p", "task-note", task.name + ": " + task.note));
     }
@@ -460,7 +461,7 @@ function resultCounts(nodes) {
     const st = node.state || "pending";
     if (counts[st] !== undefined) counts[st] += 1;
     for (const task of node.tasks || []) {
-      if (task.state === "ok") counts.artifacts += 1;
+      if (["ok", "partial"].includes(task.state)) counts.artifacts += 1;
       if (task.state === "failed") counts.failedTasks += 1;
     }
   }
@@ -890,6 +891,7 @@ $("start-collect").addEventListener("click", async () => {
     await api("/api/collect", {
       collect_nodes: state.scope,
       collect_data: collectDataValue(),
+      redact_logs: $("redact-logs").checked,
       ssh_username: needsSSH() ? $("ssh-username").value.trim() : "",
       allow_standalone_primary: $("allow-standalone").checked,
     });
@@ -1109,6 +1111,11 @@ async function boot() {
   }
   try {
     const data = await api("/api/state");
+    if (data.require_log_redaction) {
+      $("redact-logs").checked = true;
+      $("redact-logs").disabled = true;
+      $("redaction-required").hidden = false;
+    }
     applySession(data);
     if (data.running) {
       show("collect");

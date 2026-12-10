@@ -15,11 +15,58 @@
 package archiver
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestArchiveNamesRelativeToStagingDirectory(t *testing.T) {
+	dir, err := os.MkdirTemp(".", "staging-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Mkdir(filepath.Join(dir, "diagnostic.data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"mongod.log": true, "diagnostic.data/metrics.1": true}
+	for name := range want {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	src := "." + string(filepath.Separator) + filepath.Clean(dir)
+	if err := TarWithPatternMatch(src, ".*", &buf); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		header, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !want[header.Name] {
+			t.Fatalf("unexpected archive path %q", header.Name)
+		}
+		delete(want, header.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing archive entries: %v", want)
+	}
+}
 
 // Test TarWithPatternMatch - for handling non-existent directory source
 func TestTarWithPatternMatchWithNonExistentSource(t *testing.T) {

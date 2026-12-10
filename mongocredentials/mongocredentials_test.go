@@ -15,94 +15,42 @@
 package mongocredentials
 
 import (
+	"net/url"
 	"testing"
 )
 
-//###START TESTS for validateMongoURIString function
-/**
-func TestValidateMongoURIStringEmptyMongoURI(t *testing.T) {
-	mongouri := ""
-	err := validateMongoURIString(mongouri)
-	if err == nil {
-		t.Error("want error for empty mongouri string")
+// The collector constructs the URI from a host and port. Operators supply
+// optional query parameters, which are validated separately.
+func TestSetMongoURI(t *testing.T) {
+	cred := Mongocredentials{Currentmongodhost: "localhost", Currentmongodport: "27017", Mongourioptions: "tls=true"}
+	if err := cred.SetMongoURI(); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestValidateMongoURIStringNonEmptyMongoURINotStartsWithMongodb(t *testing.T) {
-	mongouri := "dummy://"
-	err := validateMongoURIString(mongouri)
-	if err == nil {
-		t.Error("want error for non mongodb uri string")
-	}
-}
-
-func TestValidateMongoURIStringValidMongoDBString(t *testing.T) {
-	mongouri := "mongodb://localhost:27017"
-	err := validateMongoURIString(mongouri)
+	uri, err := url.Parse(cred.Mongouri)
 	if err != nil {
-		t.Error("expect nil but got error", err)
+		t.Fatal(err)
+	}
+	if uri.Scheme != "mongodb" || uri.Host != "localhost:27017" || uri.Path != "/admin" ||
+		uri.Query().Get("directConnection") != "true" || uri.Query().Get("tls") != "true" {
+		t.Errorf("unexpected generated URI: %s", uri)
 	}
 }
 
-func TestValidateMongoURIStringInvalidMongoDBURIString(t *testing.T) {
-	mongouri := "mongodb:localhost"
-	err := validateMongoURIString(mongouri)
-	if err == nil {
-		t.Error("want error for invalid mongodb uri string")
+func TestConnectionURIOptions(t *testing.T) {
+	for _, tc := range []struct {
+		options string
+		valid   bool
+	}{
+		{"tls=true&authSource=admin", true},
+		{"mongodb://localhost:27017", false},
+		{"tls", false},
+		{"replicaSet=rs0", false},
+	} {
+		t.Run(tc.options, func(t *testing.T) {
+			cred := Mongocredentials{Mongourioptions: tc.options}
+			if err := cred.validationOfMongoConnectionURIoptions(); (err == nil) != tc.valid {
+				t.Errorf("unexpected validation result for %q: %v", tc.options, err)
+			}
+		})
 	}
 }
-**/
-
-//###END TESTS for validateMongoURIString function
-
-//###START TESTS for validateMongoURIString function
-
-func TestValidationofMongoConnectionURIEmptyMongoURI(t *testing.T) {
-	s := Mongocredentials{}
-	s.Username = "user"
-	s.Password = "pass"
-	s.Mongouri = ""
-
-	err := s.validationOfMongoConnectionURI()
-	if err == nil {
-		t.Error("want error for empty mongouri string")
-	}
-}
-
-func TestValidationofMongoConnectionURINonEmptyMongoURINotStartsWithMongodb(t *testing.T) {
-	s := Mongocredentials{}
-	s.Username = "user"
-	s.Password = "pass"
-	s.Mongouri = "dummy://"
-
-	err := s.validationOfMongoConnectionURI()
-	if err == nil {
-		t.Error("want error for non mongodb uri string")
-	}
-}
-
-func TestValidationofMongoConnectionURIValidMongoDBString(t *testing.T) {
-	s := Mongocredentials{}
-	s.Username = "user"
-	s.Password = "pass"
-	s.Mongouri = "mongodb://localhost:27017"
-
-	err := s.validationOfMongoConnectionURI()
-	if err != nil {
-		t.Error("expect nil but got error", err)
-	}
-}
-
-func TestValidationofMongoConnectionURIInvalidMongoDBURIString(t *testing.T) {
-	s := Mongocredentials{}
-	s.Username = "user"
-	s.Password = "pass"
-	s.Mongouri = "mongodb:localhost"
-
-	err := s.validationOfMongoConnectionURI()
-	if err == nil {
-		t.Error("want error for invalid mongodb uri string")
-	}
-}
-
-//###END TESTS for validateMongoURIString function

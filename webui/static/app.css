@@ -787,7 +787,7 @@ html[data-theme="dark"] .role.PRIMARY { color: #ffd36b; }
 }
 .state-pill.done { background: var(--lg-green-light-2); color: var(--lg-green-dark-2); }
 .state-pill.active { background: var(--lg-blue-light); color: var(--lg-blue-base); }
-.state-pill.partial { background: var(--lg-yellow-light); color: var(--lg-yellow-dark); }
+.task.partial, .state-pill.partial { background: var(--lg-yellow-light); color: var(--lg-yellow-dark); }
 .state-pill.failed { background: var(--lg-red-light); color: var(--lg-red-base); }
 html[data-theme="dark"] .state-pill.done { color: var(--lg-green-bright); }
 .tasks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

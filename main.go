@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -195,6 +197,7 @@ func main() {
 
 	var err error
 
+	redactFlag := flag.Bool("redact-logs", false, "mask MongoDB log values and preserve field names")
 	collectNodesFlag := flag.String("collect-nodes", "", "")
 	collectDataFlag := flag.String("collect-data", "", "")
 	maxCollectionsFlag := flag.Int("max-collections", 0, "")
@@ -207,7 +210,7 @@ func main() {
 		fmt.Fprintf(w, "mongo-diagnostic-collector — collect diagnostic metadata from a MongoDB\n")
 		fmt.Fprintf(w, "deployment (getMongoData, FTDC, logs, plus df/rs/sh, unique-index\n")
 		fmt.Fprintf(w, "formatVersion, and the time-series collection check).\n")
-		fmt.Fprintf(w, "Collects diagnostic metadata and files only; not business data.\n")
+		fmt.Fprintf(w, "Raw MongoDB logs may include application values. Use --redact-logs to mask values and preserve field names.\n")
 		fmt.Fprintf(w, "Terminal UI is the default. Optional local web UI: %s web.\n", bin)
 		fmt.Fprintf(w, "Default collection scope: one SECONDARY only.\n\n")
 		fmt.Fprintf(w, "  %s web [-addr 127.0.0.1:4041] [-via USER@HOST] [-local-port N]\n", bin)
@@ -231,6 +234,7 @@ func main() {
 		fmt.Fprintf(w, "        Combine with commas, e.g. getmongodata,ftdc.\n")
 		fmt.Fprintf(w, "        Omit to be prompted when stdin is a terminal.\n")
 		fmt.Fprintf(w, "        Example: %s -collect-data getmongodata\n\n", bin)
+		fmt.Fprintln(w, "  -redact-logs\n        Mask values on the MongoDB host with jq and preserve field names.")
 		fmt.Fprintf(w, "  -max-collections n\n")
 		fmt.Fprintf(w, "        Max user collections (or time-series buckets) walked by getMongoData,\n")
 		fmt.Fprintf(w, "        unique-index formatVersion, and the time-series check.\n")
@@ -245,6 +249,9 @@ func main() {
 		fmt.Fprintf(w, "        Example: %s -generate-config mongo-diagnostic-collector.config.json\n", bin)
 	}
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional argument; use named options (for example --redact-logs or --redact-logs=false)")
+	}
 
 	if *generateConfig != "" {
 		if err := collectorconfig.GenerateSample(*generateConfig); err != nil {
@@ -261,11 +268,22 @@ func main() {
 		genUI.KeyValue("uri_options", "extra URI options e.g. tls=true (do not include replicaSet)")
 		genUI.KeyValue("ssh_username", "OS user for SSH/rsync to remote nodes for FTDC and logs (blank = local only)")
 		genUI.KeyValue("collect_nodes", "one-secondary | all-secondaries | all-nodes (blank = prompt)")
+		genUI.KeyValue("redact_logs", "mask values in exported MongoDB logs and preserve field names")
 		genUI.KeyValue("collect_data", "all | getmongodata | ftdc | logs | commands (comma-separated OK; blank = prompt)")
 		genUI.KeyValue("max_collections", fmt.Sprintf("collection-walk safelimit (blank/0 = %d; override with -max-collections)", mongosh.DefaultMaxCollections))
 		os.Exit(0)
 	}
 
+	requiredRedaction, err := collectorconfig.RequiredLogRedaction()
+	if err != nil {
+		log.Fatal(err)
+	}
+	var redactChoice *bool
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "redact-logs" {
+			redactChoice = redactFlag
+		}
+	})
 	debugModeEnv, isEnvSet := os.LookupEnv("MONGO_DIAGNOSTIC_COLLECTOR_DEBUG_MODE")
 	debugMode := false
 	if isEnvSet {
@@ -307,6 +325,9 @@ func main() {
 			log.Fatal("Failed to load config file:", err)
 		}
 
+		if redactChoice == nil {
+			redactChoice = cfg.RedactLogs
+		}
 		ui.Header("Config file")
 		ui.Info("Loading config from: " + *configFile)
 		ui.KeyValue("cluster_name", cfg.ClusterName)
@@ -401,6 +422,27 @@ func main() {
 	if err != nil {
 		collectorLog.Error(err.Error())
 		log.Fatal("Invalid collection data selection:", err)
+	}
+	if collectData.Logs && isTerm && !requiredRedaction && redactChoice == nil {
+		choice, err := ui.AskYesNo("Redact MongoDB logs (mask values with ###, keep field names)?", true)
+		if err != nil {
+			log.Fatal(err)
+		}
+		redactChoice = &choice
+	}
+	redact, err := collectorconfig.ResolveLogRedaction(collectData.Logs, requiredRedaction, redactChoice)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if collectData.Logs {
+		mode := "raw"
+		if redact {
+			mode = "redacted"
+		}
+		if requiredRedaction {
+			mode += " (required)"
+		}
+		ui.KeyValue("MongoDB logs", mode)
 	}
 	collectorLog.Info(fmt.Sprintf("Collect data: %s (%s)", collectData.String(), collectData.Description()))
 
@@ -555,6 +597,7 @@ func main() {
 	}
 	cp := ui.CollectionStart(collectionHosts, collectionTasksPerNode)
 
+	var redactionIssues []string
 	for i, host := range collectTargets {
 
 		// Per-iteration cluster-wide health gate: re-probe every node before moving on
@@ -689,13 +732,19 @@ func main() {
 			if runLogs {
 				collectorLog.Info("Running mongo log Archiving")
 				err = cp.RunTask(2, nil, func() error {
-					logarchive := mongologarchiver.MongoDLogarchive{}
+					logarchive := mongologarchiver.MongoDLogarchive{Redact: redact}
 					logarchive.Mongo.S = &cred
 					logarchive.Outputdir = &outputdir
 					logarchive.CollectorLog = &collectorLog
-					return logarchive.Start()
+					return runLogTask(redact, &logarchive.Mongo, logarchive.Start)
 				})
 				if err != nil {
+					if errors.Is(err, context.Canceled) {
+						os.Exit(130)
+					}
+					if redact {
+						redactionIssues = append(redactionIssues, fmt.Sprintf("%s:%d: %v", host.Hostname, host.Port, err))
+					}
 					collectorLog.Error(fmt.Sprintf("Error in LogArchive: %v", err))
 				}
 			} else {
@@ -772,15 +821,27 @@ func main() {
 					logsSSH := sshBase
 					logsSSH.Purpose = "mongod logs"
 					err = cp.RunTask(2, &logsSSH, func() error {
-						remoteLogArchiver := mongologarchiver.RemoteMongoDLogarchive{}
+						remoteLogArchiver := mongologarchiver.RemoteMongoDLogarchive{Redact: redact}
 						remoteLogArchiver.RemoteCopyJob = &remotecopyJobWithPattern
 						remoteLogArchiver.Mongo.S = &cred
 						remoteLogArchiver.Outputdir = &outputdir
 						remoteLogArchiver.TempOutputdir = &tempdir
 						remoteLogArchiver.CollectorLog = &collectorLog
-						return remoteLogArchiver.Start()
+						return runLogTask(redact, &remoteLogArchiver.Mongo, remoteLogArchiver.Start)
 					})
 					if err != nil {
+						if errors.Is(err, context.Canceled) {
+							if sshMuxPath != "" {
+								sshctl.Exit(remoteCred.Username, cred.Currentmongodhost, sshMuxPath)
+							}
+							if sshMuxCleanup != nil {
+								sshMuxCleanup()
+							}
+							os.Exit(130)
+						}
+						if redact {
+							redactionIssues = append(redactionIssues, fmt.Sprintf("%s:%d: %v", host.Hostname, host.Port, err))
+						}
 						collectorLog.Error(fmt.Sprintf("Error in Remote Log Archive for this node: %v", err))
 					}
 					collectorLog.Debug(fmt.Sprintf("remote copy job output %s:", buffer.String()))
@@ -804,6 +865,9 @@ func main() {
 					cp.SkipTaskNotSelected(1, "FTDC data", "not selected via -collect-data")
 				}
 				if runLogs {
+					if redact {
+						redactionIssues = append(redactionIssues, fmt.Sprintf("%s:%d: SSH user required for redacted logs", host.Hostname, host.Port))
+					}
 					cp.SkipTask(2, "mongod logs", "node not on collector host; no SSH user")
 				} else {
 					cp.SkipTaskNotSelected(2, "mongod logs", "not selected via -collect-data")
@@ -862,9 +926,33 @@ func main() {
 
 	cp.Finish()
 
+	if len(redactionIssues) > 0 {
+		ui.Header("Redacted log collection incomplete")
+		for _, issue := range redactionIssues {
+			ui.Warn(issue)
+		}
+		ui.Info("Outputs directory: " + outputdir.OutputPrefix)
+		os.Exit(1)
+	}
 	ui.Header("Data collection complete")
 	ui.Ok("Outputs directory: " + outputdir.OutputPrefix)
 	collectorLog.Info("---End of Script Execution----")
+}
+
+// Allow an interrupted redacted archive to stop jq and SSH and remove staging
+// before returning control to the terminal.
+func runLogTask(redact bool, mongo *mongosh.CaptureGetMongoData, run func() error) error {
+	if !redact {
+		return run()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	mongo.Context = ctx
+	err := run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func remoteCopySkippedLabels(runFTDC, runLogs bool) string {

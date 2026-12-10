@@ -4,7 +4,7 @@
 
 ## Description
 
-**mongo-diagnostic-collector** (**MongoDB Diagnostic Collector**) is a **read-only** tool that copies **diagnostic metadata and files** from a MongoDB deployment so MongoDB Support can review them. It collects diagnostic information only—not business data. It does not change your data, cluster configuration, or running processes.
+**mongo-diagnostic-collector** (**MongoDB Diagnostic Collector**) is a **read-only** tool that copies **diagnostic metadata and files** from a MongoDB deployment so MongoDB Support can review them. Raw server logs may contain query text and application values. It does not change your data, cluster configuration, or running processes.
 
 The **terminal UI is the default**. An optional local **web UI** is available with `mongo-diagnostic-collector web` (opt-in; not started unless you ask).
 
@@ -12,7 +12,7 @@ By default it collects from **one secondary only** (to avoid load on primaries) 
 
 ## Collection Details (read-only)
 
-mongo-diagnostic-collector is a diagnostic collector. It **reads** cluster metadata and **copies** existing files off the host. It does **not** write to your databases. It does **not** collect application or business document contents—only diagnostic metadata and host/cluster diagnostic files.
+mongo-diagnostic-collector is a diagnostic collector. It **reads** cluster metadata and **copies** existing files off the host. It does **not** write to your databases. The server log redaction option controls which values are masked in the exported server logs.
 
 **What it collects** — a short list you can share with change-control:
 
@@ -21,7 +21,7 @@ mongo-diagnostic-collector is a diagnostic collector. It **reads** cluster metad
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **getMongoData**                         | Snapshot of server, replica-set, database, collection, and index stats                         | Read-only `mongosh` / `mongo` commands; collection stats stop after the [safelimit](#collection-safelimit-max-collections) (default 2500)                                                                                                                |
 | **FTDC**                                 | MongoDB diagnostic metrics files (`metrics.*`)                                                 | Local copy or `rsync` over SSH (read of existing files)                                                                                                                                                                                                  |
-| **Mongod logs**                          | Existing `mongod` / `mongos` log files                                                         | Local copy or `rsync` over SSH (read of existing files)                                                                                                                                                                                                  |
+| **Mongod logs**                          | Existing `mongod` / `mongos` log files (raw or redacted)                                                         | Local copy or SSH. Redaction runs on the database host before transfer. |
 | **Commands(List below)**                 | Host and shell helpers below. Included in the default `all` choice (interactive option 1). Select `commands` alone or combine it with other types. |                                                                                                                                                                                                                                                          |
 | `df -h`                                  | Host filesystem usage                                                                          | `df` on the node (SSH when the node is remote)                                                                                                                                                                                                           |
 | `df -h <dbpath>`                         | Disk usage of the MongoDB data directory                                                       | Same `df`, only on `mongod` (skipped on mongos)                                                                                                                                                                                                          |
@@ -41,6 +41,56 @@ The command outputs (`df`, `ulimit`, `rs.*`, `sh.status` on mongos, the time-ser
 **Production impact:** the default scope is **one secondary**. Collection is sequential (one node at a time). If any discovered cluster member is unreachable, mongo-diagnostic-collector **stops** instead of adding load to a degraded cluster. Prefer a secondary, and lower `-max-collections` if the catalog is large.
 
 You can inspect every file under `./outputs/` locally before attaching anything to a support case.
+
+## Redacting MongoDB logs
+
+To collect redacted logs using an existing CLI configuration, run:
+
+```sh
+./mongo-diagnostic-collector -config mongo-diagnostic-collector.config.json -collect-data=logs -redact-logs
+```
+
+**Raw logs are the default unless an administrator requires redaction.** When logs are selected and the CLI choice is unset, the interactive terminal shows `[y/N]`. Press Enter for raw logs or type `y` to redact. An unattended run with the choice unset collects raw logs.
+
+Set `"redact_logs": true` in the run configuration to enable redaction for subsequent CLI runs. In the web UI, start `./mongo-diagnostic-collector web`, select logs, and check **Redact MongoDB logs**. The checkbox starts unchecked unless the administrator policy requires redaction, in which case it is checked and locked.
+
+For example, the following slow-query event contains an application value and a client address.
+
+```json
+{"t":{"$date":"2026-01-01T10:00:00Z"},"s":"I","c":"COMMAND","id":51803,"ctx":"conn42","msg":"Slow query","attr":{"command":{"filter":{"email":"patient@example.org"}},"remote":"192.0.2.24:53190","durationMillis":287}}
+```
+
+The corresponding line in the redacted archive preserves the timestamp, command structure and duration.
+
+```json
+{"t":{"$date":"2026-01-01T10:00:00Z"},"s":"I","c":"COMMAND","id":51803,"ctx":"###","msg":"Slow query","attr":{"command":{"filter":{"email":"###"}},"remote":"###","durationMillis":287}}
+```
+
+- **Field names are exported verbatim**, including names that contain PII. Each structured event retains its field order, nested objects, array positions, empty containers and original timestamp. MDC masks scalar values with `"###"`, including values in new or unrecognized fields. Output uses compact JSON.
+- **Messages can contain PII.** MDC keeps the literal `Slow query` only for `COMMAND` event `51803` and only when the entire message matches. Other message text and all connection contexts become `"###"`. That verified slow-query event can also retain nonnegative integer values for `docsExamined`, `keysExamined`, `nreturned` and `durationMillis`.
+- MDC preserves the numeric event ID and recognized severity and component values. Namespaces, client addresses and command operands are masked. Other artifacts and node directory names can disclose hostnames, namespaces and deployment details.
+
+The collector reads an absolute `systemLog.path` on the database host. It checks the active regular file and numeric or MongoDB timestamp rotations (for example `.1` or `.2026-01-01T10-00-00`), including gzip versions. Inside `logarchive.redacted.tar.gz`, redacted files have generated names such as `log-0001.log` and contain one JSON event per record line. See `summary.json` for omission counts. Blank separators retain their line positions. Unsupported records, including legacy text, and lines larger than 1 MiB are counted as omissions. An unreadable or corrupt rotation is discarded in full. At least one usable record is required to publish an archive. The CLI exits with status 1 if any selected redacted log task is incomplete.
+
+From a node's output directory, inspect the summary and find slow-query events in a log:
+
+```sh
+tar -tzf logarchive.redacted.tar.gz
+tar -xOzf logarchive.redacted.tar.gz summary.json
+tar -xOzf logarchive.redacted.tar.gz log-0001.log | jq -c 'select(.id == 51803)'
+```
+
+Use a log member listed by the first command. Filtering by event ID also finds events whose message text was masked.
+
+**Source host requirements.** Install `jq` 1.6 or newer on the host that stores the logs. For SSH collection, the account needs read access to the log directory and files, and a noninteractive PATH with Bash, jq, gzip, stat, head, cat and cut. MDC sends its embedded filter over SSH and archives only the sanitized output. Check availability with `ssh <user>@<host> 'jq --version'`. If redaction cannot run, the selected log task fails. No MDC binary is needed on the database VM.
+
+**Mandatory deployments.** On the collector host, provision `/etc/mongo-diagnostic-collector/policy.json` on Unix or `mongo-diagnostic-collector\policy.json` under the system ProgramData known folder on Windows. Set its contents to:
+
+```json
+{"require_log_redaction": true}
+```
+
+Restrict write and delete access on the policy directory and file to administrators. The CLI and web server read the policy at startup. Restart the web server after changing it. The presence of the directory activates managed mode. An invalid or missing policy file inside it prevents startup. Omitting `--config` still enforces the policy. Customers may exclude logs. For selected logs an explicit raw request is rejected.
 
 ## Collection safelimit (max collections)
 
@@ -100,7 +150,7 @@ For a successful collection, install and check these **before** running mongo-di
 | Need                                                                                       | When                                                                                           |
 | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | **mongosh** (preferred) or **mongo** on `PATH`                                             | Always                                                                                         |
-| **rsync** on `PATH`                                                                        | Collecting **FTDC** or **mongod logs** from **remote** nodes (this is the default `all`)       |
+| **rsync** on `PATH`                                                                        | Copying **FTDC** or **raw MongoDB logs** from remote nodes       |
 | Hostnames of every cluster member resolvable (same names as `rs.status()` / `getShardMap`) | Always                                                                                         |
 | TCP to every discovered MongoDB port for the whole run                                     | Always (mongo-diagnostic-collector **aborts** if any member is unreachable)                                        |
 | SSH from this machine to each remote MongoDB host                                          | Collecting FTDC or logs from nodes that are not local; remote `df` / `ulimit` use the same SSH |
@@ -114,6 +164,7 @@ For a successful collection, install and check these **before** running mongo-di
 | ------------------------------------------------ | ----------------------------------------------------------------------------- |
 | SSH server reachable from the collector host        | FTDC or logs from that host                                                   |
 | SSH user can **read** MongoDB FTDC and log files | FTDC or logs from that host                                                   |
+| Bash and `jq` 1.6 or newer on the SSH PATH | Collecting redacted MongoDB logs from this host. See [Redacting MongoDB logs](#redacting-mongodb-logs). |
 | `df` on `PATH`                                   | Remote `df -h` / `df -h <dbpath>`                                             |
 | `ulimit`                                         | Shell builtin on that host (not on the mongo-diagnostic-collector laptop unless it *is* the node) |
 
@@ -162,9 +213,8 @@ echo "$PATH"
 
 1. Remote FTDC, logs, `df`, and `ulimit` (SSH / rsync)
 
-- Install **rsync** on the **collector host** (`which rsync`). It is required to copy FTDC and mongod logs from remote nodes. The default collection (`all`) includes those artifacts.
-- Required when collecting **FTDC** or **mongod logs** from remote nodes (`-collect-data` includes `ftdc` or `logs`, which is the default `all`), and when `-collect-data=commands` so remote `df` / `ulimit` can run. Using [passwordless SSH](https://linodelinux.com/how-to-setup-ssh-login-without-password-in-linux/) is recommended for an unattended run.
-  - Note: rsync over SSH copies FTDC and log files from the hosts to the collector host. If passwordless SSH is not configured, you type the SSH password **once per node** (FTDC, logs, and host commands share one connection). Passwordless SSH is still recommended for unattended runs.
+- Install `rsync` on the collector and source hosts for remote FTDC and raw log collection. The default `all` selection includes FTDC.
+- Remote redaction runs `jq` on the database host and streams the result over SSH. Remote host commands also use SSH. Configure SSH authentication for the collection account before an unattended run.
 - The SSH user must have read permissions on MongoDB log and FTDC files.
 - `df` must exist on each **MongoDB** host (`PATH` on that machine). `ulimit` is a shell builtin on that same host (not on the laptop you run mongo-diagnostic-collector from, unless that laptop *is* the node).
 - If SSH daemons on nodes use non-default ports, specify them via SSH config on the collector host.
@@ -228,6 +278,7 @@ Flags:
 | `-generate-config path` | Write a sample config file to `path` and exit.                                                                                                                                                       |
 | `-collect-nodes mode`   | Collection scope: `one-secondary`, `all-secondaries`, or `all-nodes`.                                                                                                                                |
 | `-collect-data types`   | Which artifacts to collect: `all` (getMongoData, FTDC, mongod logs, and commands), or a comma-separated list of `getmongodata`, `ftdc`, `logs`, `commands`. `commands` alone collects only the command outputs. |
+| `-redact-logs` | Mask values in exported MongoDB logs. An explicit `-redact-logs=true` or `-redact-logs=false` overrides the run configuration, subject to the administrator policy. |
 | `-max-collections n`    | Collection-walk safelimit for getMongoData, unique-index `formatVersion`, the time-series check, and the `_id` type check. Default **2500**. Overrides `max_collections` in the config file.         |
 
 
@@ -255,6 +306,7 @@ This writes a `mongo-diagnostic-collector.config.json` file with placeholder val
   "ssh_username":  "",
   "collect_nodes":    "one-secondary",
   "collect_data":     "all",
+  "redact_logs":      null,
   "max_collections":  2500
 }
 ```
@@ -270,6 +322,7 @@ This writes a `mongo-diagnostic-collector.config.json` file with placeholder val
 | `ssh_username`    | OS username for SSH/rsync to remote nodes when collecting FTDC, logs, or `commands`. Leave blank if all nodes are on the same machine as mongo-diagnostic-collector. Ignored when `collect_data` is `getmongodata` only (FTDC/logs/`commands` off; remote `df` is then skipped). |
 | `collect_nodes`   | Which nodes to collect from: `one-secondary` (default), `all-secondaries`, or `all-nodes`. Leave blank to be prompted interactively.                                                                                                                         |
 | `collect_data`    | Which artifacts to collect: `all` (default), or a comma-separated list of `getmongodata`, `ftdc`, `logs`, `commands`. `commands` collects only the command outputs; `all` includes them, and the other choices do not. Leave blank to be prompted interactively.     |
+| `redact_logs` | `true` masks log values, `false` requests raw logs, and `null` or omission leaves the choice to the terminal prompt or system policy. Applies when logs are selected. |
 | `max_collections` | Collection-walk safelimit for getMongoData, unique-index `formatVersion`, the time-series check, and the `_id` type check. Default **2500**. Omit or `0` to use the default. `-max-collections` overrides this.                                              |
 
 
@@ -397,7 +450,7 @@ On a shared jump host, every person logged in there can also open the page. It h
 Prerequisites for this workflow:
 
 - SSH access from the workstation to the jump host
-- On the jump host: `mongosh`/`mongo`, and `ssh`/`rsync` when collecting FTDC, logs, or remote host commands (same as the terminal UI)
+- On the jump host, install `mongosh` or `mongo` and provide SSH access for remote file collection and host commands. Install `rsync` for remote FTDC or raw logs. Redacted logs use `jq` on the source host.
 - The jump host must reach every discovered MongoDB member for the chosen collection scope
 - For `-via` / SSH `-L`: `mongo-diagnostic-collector web` must already be running on the jump host
 
@@ -534,7 +587,7 @@ If you see this, verify the named member with `rs.status()` (or `sh.status()` on
 - Per node you will typically see:
   - `getMongoData.json` — when getMongoData was selected
   - `ftdcarchive.tar.gz` — when FTDC was selected
-  - `logarchive.tar.gz` — when logs were selected
+  - `logarchive.tar.gz` — for raw logs, or `logarchive.redacted.tar.gz` for redacted logs
   - Diagnostic command outputs (when `commands` is selected; the default `all` includes it):
     - `df-h.txt` and `df-h-dbpath.txt` — host disk usage. Remote `df` needs an SSH username (asked when FTDC, logs, or `commands` is selected); without one the files record that df was skipped. `df -h <dbpath>` is omitted on mongos.
     - `ulimit-a.txt` — process limits on the node. Same SSH skip behavior as `df` when the node is remote and no SSH username was set.
@@ -573,7 +626,7 @@ A [unique index](https://www.mongodb.com/docs/manual/core/index-unique/) other t
 - Node selection uses shell output to classify **PRIMARY**, **SECONDARY**, **MONGOS**, etc. Keep **mongosh** up to date for best results on sharded clusters.
 - Diagnostic command outputs are collected with the same mongosh/mongo `--eval` argv pattern as topology probes (hardcoded embedded scripts; no shell interpolation). Local `df` is `df` argv. Local `ulimit -a` is `sh -c` with a compile-time constant. Remotely, `df -h`, `df -h <dbpath>`, and `ulimit -a` run in **one** SSH session (dbpath only after the Unix path allowlist). For a remote node, OpenSSH connection sharing (`ControlMaster=auto`) reuses that session for FTDC rsync, log rsync, and the host commands so password SSH prompts once per node.
 - [rsync](https://man7.org/linux/man-pages/man1/rsync.1.html)
-  - Remote FTDC copy is similar to `rsync -az <ssh-username>@<hostname>:<src-path> <dest-path>`.
+  - Remote FTDC copy uses rsync include rules for dated metric files, so unrelated files in the diagnostic directory stay on the source host.
   - Remote mongod log copy adds `--include=<logfile>* --exclude=*`.
   - Note: The utility sequentially connects to each node, which may take time for deployments with a large number of nodes.
 

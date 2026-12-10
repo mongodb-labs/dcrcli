@@ -58,6 +58,9 @@ type Config struct {
 	// in a terminal.
 	CollectData string `json:"collect_data"`
 
+	// RedactLogs is nil when the operator leaves the choice to the UI or system policy.
+	RedactLogs *bool `json:"redact_logs"`
+
 	// MaxCollections is the collection-walk safelimit for getMongoData, unique-index
 	// formatVersion, and the time-series collection check.
 	// 0 or omitted means the built-in default (2500). Override at run time with -max-collections.
@@ -72,11 +75,17 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read config file %q: %w", path, err)
 	}
-	var c Config
+	var c struct {
+		Config
+		SystemPolicy json.RawMessage `json:"require_log_redaction"`
+	}
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("invalid JSON in config file %q: %w", path, err)
 	}
-	return &c, nil
+	if c.SystemPolicy != nil {
+		return nil, fmt.Errorf("require_log_redaction belongs in the system policy file; use redact_logs for a single run")
+	}
+	return &c.Config, nil
 }
 
 // GenerateSample writes a sample config file with placeholder values to path.

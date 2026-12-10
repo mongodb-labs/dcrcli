@@ -53,7 +53,7 @@
 
       <section class="step-panel help" id="step-guide" hidden>
         <h1 class="help-title">How to use MongoDB Diagnostic Collector</h1>
-        <p class="help-sub">MongoDB Diagnostic Collector copies diagnostic metadata and files from a MongoDB cluster so they can be reviewed. It collects diagnostic information only—not business data. It only reads. It does not change your data, settings, or running processes.</p>
+        <p class="help-sub">MongoDB Diagnostic Collector copies diagnostic metadata and files from a MongoDB cluster so they can be reviewed. Raw MongoDB logs can include application values. It only reads. It does not change your data, settings, or running processes.</p>
 
         <div class="help-section">
           <h2 class="help-section-title">
@@ -303,6 +303,7 @@
           <label class="check"><input type="checkbox" id="art-commands" checked> Commands</label>
         </div>
         <p class="hint">Commands are df, ulimit, replica-set and shard status, the time-series check, and unique indexes. They are part of the default collection. Uncheck Commands to skip them.</p>
+        <label class="check" id="redaction-field"><input type="checkbox" id="redact-logs"> Redact MongoDB logs (mask values with ###, keep field names)<span id="redaction-required" hidden> · Required by policy</span></label>
         <label id="ssh-field">SSH username
           <input id="ssh-username" placeholder="Needed for remote FTDC, logs, or commands" autocomplete="off">
         </label>

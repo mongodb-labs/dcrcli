@@ -106,6 +106,7 @@ type discoverRequest struct {
 }
 
 type collectRequest struct {
+	RedactLogs      *bool  `json:"redact_logs"`
 	CollectNodes    string `json:"collect_nodes"`
 	CollectData     string `json:"collect_data"`
 	SSHUsername     string `json:"ssh_username"`
@@ -114,6 +115,8 @@ type collectRequest struct {
 
 // App is the in-memory session for one local mongo-diagnostic-collector web process.
 type App struct {
+	requireLogRedaction bool
+
 	mu             sync.Mutex
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -227,6 +230,10 @@ func Run(args []string) error {
 		return fmt.Errorf("-addr must use a loopback address; got %q", *addr)
 	}
 
+	requiredRedaction, err := collectorconfig.RequiredLogRedaction()
+	if err != nil {
+		return err
+	}
 	collectorLog := &collectorlogger.CollectorLogger{OutputPrefix: "./", FileName: "collectorwebui"}
 	if err := collectorLog.Create(); err != nil {
 		return fmt.Errorf("create web UI log: %w", err)
@@ -238,6 +245,7 @@ func Run(args []string) error {
 	tcpAddr := ln.Addr().(*net.TCPAddr)
 
 	app := newApp(collectorLog)
+	app.requireLogRedaction = requiredRedaction
 	defer app.stop()
 	app.askToken = randomHex(32)
 	app.loopbackOnly = true
@@ -492,15 +500,16 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	body := map[string]any{
-		"discovered":      a.discovered,
-		"running":         a.running,
-		"finished":        a.finished,
-		"error":           a.runErr,
-		"output_dir":      a.outputDir,
-		"max_collections": a.maxCollections,
-		"connection":      connectionFrom(a.cred, a.maxCollections),
-		"nodes":           toNodeJSON(a.nodes),
-		"prompts":         a.pendingPrompts(),
+		"require_log_redaction": a.requireLogRedaction,
+		"discovered":            a.discovered,
+		"running":               a.running,
+		"finished":              a.finished,
+		"error":                 a.runErr,
+		"output_dir":            a.outputDir,
+		"max_collections":       a.maxCollections,
+		"connection":            connectionFrom(a.cred, a.maxCollections),
+		"nodes":                 toNodeJSON(a.nodes),
+		"prompts":               a.pendingPrompts(),
 	}
 	if a.discovered {
 		body["modes"] = previewModes(a.nodes)
@@ -542,6 +551,11 @@ func (a *App) handleCollect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	redact, err := collectorconfig.ResolveLogRedaction(sel.Logs, a.requireLogRedaction, req.RedactLogs)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	sshUser := strings.TrimSpace(req.SSHUsername)
 	if strings.ContainsAny(sshUser, " \t\r\n") {
 		writeErr(w, http.StatusBadRequest, "ssh_username must be a single token")
@@ -576,6 +590,7 @@ func (a *App) handleCollect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := collectJob{
+		redactLogs:     redact,
 		cred:           a.cred,
 		allNodes:       append([]topologyfinder.ClusterNode(nil), a.nodes...),
 		targets:        targets,

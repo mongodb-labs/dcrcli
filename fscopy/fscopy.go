@@ -228,6 +228,7 @@ func rsyncPatternArgs(src SourceDir, dst DestDir, filename string) []string {
 // A - Aborted
 // C - Completed successfully
 type FSCopyJob struct {
+	IncludeFileGlob  string
 	Context          context.Context
 	Src              SourceDir
 	Dst              DestDir
@@ -247,17 +248,12 @@ func (fcj *FSCopyJob) StartCopyRemote() error {
 		fcj.Src.Path,
 		fcj.Dst.Path))
 
-	cmd := command(
-		fcj.Context,
-		"rsync",
-		"-az",
-		fmt.Sprintf(`%s@%s:%s`,
-			fcj.Src.Username,
-			fcj.Src.Hostname,
-			fcj.Src.Path),
-		fmt.Sprintf(`%s`,
-			fcj.Dst.Path),
-	)
+	args := []string{"-az"}
+	if fcj.IncludeFileGlob != "" {
+		args = append(args, "--include=*/", "--include="+fcj.IncludeFileGlob, "--exclude=*")
+	}
+	args = append(args, fmt.Sprintf("%s@%s:%s", fcj.Src.Username, fcj.Src.Hostname, fcj.Src.Path), string(fcj.Dst.Path))
+	cmd := command(fcj.Context, "rsync", args...)
 
 	//cmd.Stdout = fcj.Output
 	// See above: only the interactive CLI path reads the terminal.

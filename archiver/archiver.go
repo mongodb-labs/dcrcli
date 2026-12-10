@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 func TarWithPatternMatch(src string, filepattern string, writers ...io.Writer) error {
@@ -73,10 +72,11 @@ func TarWithPatternMatch(src string, filepattern string, writers ...io.Writer) e
 			return err
 		}
 
-		header.Name = strings.TrimPrefix(
-			strings.Replace(file, src, "", -1),
-			string(filepath.Separator),
-		)
+		name, err := filepath.Rel(src, file)
+		if err != nil {
+			return fmt.Errorf("archive entry relative to source directory: %w", err)
+		}
+		header.Name = filepath.ToSlash(name)
 
 		if err := tw.WriteHeader(header); err != nil {
 			fmt.Println("ERROR: In archiving process tw.WriteHeader: ", err)

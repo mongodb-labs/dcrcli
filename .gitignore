@@ -6,3 +6,6 @@ outputs/
 daroNote.sh
 /mongo-diagnostic-collector
 /cmd/
+/plan.md
+/slow-query-lab.py
+/mongo-diagnostic-collector.config.json
